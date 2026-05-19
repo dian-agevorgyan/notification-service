@@ -1,0 +1,157 @@
+{
+  "info": {
+    "_postman_id": "a1b2c3d4-notification-service",
+    "name": "Notification Service API",
+    "description": "Микросервис уведомлений (Laravel 11).\n\n**Swagger UI:** `{{base_url}}/docs/api`\n**OpenAPI JSON:** `{{base_url}}/docs/api.json`\n\n### Сценарий тестирования\n1. Health Check\n2. Send Notification → сохраните `data.id` в переменную `notification_id`\n3. Get Notification — проверьте статус `queued` → `sent` (после обработки Horizon)\n4. List User Notifications\n5. Повторите Send с тем же `idempotency_key` — должен вернуться тот же `id`",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8080" },
+    { "key": "notification_id", "value": "" },
+    { "key": "user_id", "value": "user-1" },
+    { "key": "idempotency_key", "value": "test-{{$timestamp}}" }
+  ],
+  "item": [
+    {
+      "name": "System",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": "{{base_url}}/api/v1/health",
+            "description": "Проверка database, cache, queue. `200` — ok, `503` — degraded."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Notifications",
+      "item": [
+        {
+          "name": "Send Notification (Email, High)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 202) {",
+                  "    const json = pm.response.json();",
+                  "    if (json.data && json.data.id) {",
+                  "        pm.collectionVariables.set('notification_id', json.data.id);",
+                  "    }",
+                  "}",
+                  "pm.test('Status 202 Accepted', () => pm.response.to.have.status(202));",
+                  "pm.test('Has correlation header', () => pm.response.to.have.header('X-Correlation-ID'));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"channel\": \"email\",\n  \"message\": \"Your order #12345 has been shipped.\",\n  \"recipient_ids\": [\"user-1\", \"user-2\"],\n  \"priority\": \"high\",\n  \"idempotency_key\": \"{{idempotency_key}}\"\n}"
+            },
+            "url": "{{base_url}}/api/v1/notifications/send",
+            "description": "Массовая асинхронная отправка. Jobs попадают в очередь `notifications-high`.\n\n**Rate limit:** 120 req/min per IP."
+          },
+          "response": []
+        },
+        {
+          "name": "Send Notification (SMS, Normal)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "X-Correlation-ID", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"channel\": \"sms\",\n  \"message\": \"Your verification code is 482910\",\n  \"recipient_ids\": [\"+79001234567\"],\n  \"priority\": \"normal\",\n  \"idempotency_key\": \"sms-{{$timestamp}}\"\n}"
+            },
+            "url": "{{base_url}}/api/v1/notifications/send"
+          },
+          "response": []
+        },
+        {
+          "name": "Send Notification (Idempotency — duplicate)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"channel\": \"email\",\n  \"message\": \"Duplicate test\",\n  \"recipient_ids\": [\"user-1\"],\n  \"priority\": \"normal\",\n  \"idempotency_key\": \"{{idempotency_key}}\"\n}"
+            },
+            "url": "{{base_url}}/api/v1/notifications/send",
+            "description": "Повторите после первого Send с тем же `idempotency_key`. Ответ `202` с **тем же** `data.id`, без дубликата в БД."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Notification by ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": "{{base_url}}/api/v1/notifications/{{notification_id}}",
+            "description": "Детали уведомления и статусы получателей.\n\nСтатусы: `queued` → `processing` → `sent` | `failed`"
+          },
+          "response": []
+        },
+        {
+          "name": "List User Notifications",
+          "request": {
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/users/{{user_id}}/notifications?per_page=15&page=1",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "users", "{{user_id}}", "notifications"],
+              "query": [
+                { "key": "status", "value": "sent", "disabled": true, "description": "queued|processing|sent|failed" },
+                { "key": "per_page", "value": "15" },
+                { "key": "page", "value": "1" }
+              ]
+            },
+            "description": "История уведомлений для получателя. Включите query `status` для фильтрации."
+          },
+          "response": []
+        },
+        {
+          "name": "Send Notification — Validation Error (422)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": "{{base_url}}/api/v1/notifications/send"
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
